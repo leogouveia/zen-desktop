@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Applies the Zen Labs overlay to a checkout (idempotent):
 //  - surfer.json: binaryName "zen-labs", brand "labs", no update host
-//  - ./mozconfig (gitignored, appended last by surfer) from .labs/mozconfig
+//  - ./mozconfig (gitignored, appended last by surfer) from .labs/labs.mozconfig
 //  - src/toolkit/moz-configure.patch: MOZ_APP_PROFILE default "zen-labs"
 // Usage: node .labs/apply.mjs
 import { readFileSync, writeFileSync, copyFileSync, existsSync } from "node:fs";
@@ -23,7 +23,7 @@ surfer.brands.labs = {
 };
 writeFileSync("surfer.json", JSON.stringify(surfer, null, 2) + "\n");
 
-copyFileSync(".labs/mozconfig", "mozconfig");
+copyFileSync(".labs/labs.mozconfig", "mozconfig");
 
 // Profile root (~/.config/zen-labs, %APPDATA%\\zen-labs, ~/Library/Application Support/zen-labs).
 // MOZ_APP_PROFILE only accepts "implied" values, so swap the default Zen sets in its patch.
