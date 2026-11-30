@@ -123,4 +123,13 @@ writeFileSync(join(DST, "firefox.icns"), icns(await Promise.all(
   Object.entries(icnsTypes).map(async ([type, size]) => ({ type, data: await resized(mac, size) }))
 )));
 
+// Overrides the configure.sh surfer generates from its template (brand-level configure vars).
+writeFileSync(join(DST, "configure.sh"), `# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+MOZ_APP_DISPLAYNAME="Zen Labs"
+MOZ_MACBUNDLE_ID="zen-labs"
+`);
+
 console.log(`Generated ${DST}`);
