@@ -1,0 +1,9 @@
+# Zen Labs overlay (appended last by surfer, so these options win).
+# Separate identity so it can be installed next to the official Zen.
+ac_add_options --with-app-basename=ZenLabs
+export MOZ_APP_BASENAME=ZenLabs
+ac_add_options --with-distribution-id=io.github.leogouveia.zenlabs
+export MOZ_SOURCE_REPO=https://github.com/leogouveia/zen-desktop
+
+# Updates come from the fork's GitHub releases / Nix, never from the official Zen updater.
+ac_add_options --disable-updater
