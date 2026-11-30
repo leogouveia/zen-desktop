@@ -150,7 +150,11 @@ jobs:
           ZEN_RELEASE: "1"
           ZEN_GA_DISABLE_PGO: "1"
         run: |
-          npm run package
+          # surfer copies the tarball to dist/ and only then builds a .mar update
+          # file, which needs the "mar" tool that --disable-updater does not build.
+          # Labs has no updater, so that last step may fail as long as the tarball exists.
+          npm run package || echo "::warning::surfer package failed after copying artifacts (expected: no mar tool without the updater)"
+          ls dist/zen-labs-*.tar.xz
           mv dist/zen-labs-*.tar.xz zen-labs.linux-x86_64.tar.xz
           sha256sum zen-labs.linux-x86_64.tar.xz > zen-labs.linux-x86_64.tar.xz.sha256
 
