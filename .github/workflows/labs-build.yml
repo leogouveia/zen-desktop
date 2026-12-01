@@ -663,7 +663,7 @@ jobs:
           cd "engine/obj-x86_64-apple-darwin/dist/$APP_BUNDLE/Contents"
           exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' Info.plist)
           mkdir -p "$RUNNER_TEMP/p"
-          timeout 180 "./MacOS/$exe" --headless -no-remote -profile "$RUNNER_TEMP/p" --screenshot "$RUNNER_TEMP/shot.png" https://example.com || true
+          perl -e 'alarm 180; exec @ARGV' -- "./MacOS/$exe" --headless -no-remote -profile "$RUNNER_TEMP/p" --screenshot "$RUNNER_TEMP/shot.png" https://example.com || true
           ls -la "$RUNNER_TEMP/shot.png"
           test -s "$RUNNER_TEMP/shot.png"
 
