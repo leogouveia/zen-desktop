@@ -39,7 +39,7 @@ on:
         default: "linux"
 
 concurrency:
-  group: labs-build-${{ github.ref }}
+  group: labs-build-${{ github.ref }}-${{ inputs.platforms }}
   cancel-in-progress: false
 
 permissions:
@@ -204,7 +204,8 @@ jobs:
     name: Build Windows x86_64 (cross-compiled on Linux)
     needs: [meta]
     if: ${{ needs.meta.outputs.windows == 'true' }}
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest is 26.04 now and the savoury1 PPA used for the wine/VS toolchain has no packages for it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
       SCCACHE_GHA_ENABLED: "true"
