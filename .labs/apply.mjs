@@ -7,7 +7,8 @@
 import { readFileSync, writeFileSync, copyFileSync, existsSync } from "node:fs";
 
 const surfer = JSON.parse(readFileSync("surfer.json", "utf8"));
-const upstream = surfer.brands.release.release.displayVersion;
+// The Zen release this branch is based on (kept up to date by .labs/sync-upstream.sh).
+const upstream = readFileSync(".labs/base", "utf8").trim();
 
 surfer.binaryName = "zen-labs";
 delete surfer.updateHostname;

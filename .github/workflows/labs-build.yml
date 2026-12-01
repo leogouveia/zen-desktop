@@ -216,3 +216,22 @@ jobs:
           (cd assets && sha256sum -- *.tar.xz > SHA256SUMS)
           gh release create "$TAG" assets/*.tar.xz assets/SHA256SUMS \
             --target "$GITHUB_SHA" --title "Zen Labs $TAG" --notes-file notes.md
+
+  notify-failure:
+    name: Report failure
+    needs: [linux, release]
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Labs build failed (run ${{ github.run_id }})"
+          gh label create labs-build --color d73a4a --description "Zen Labs build" -R "$REPO" 2>/dev/null || true
+          printf "The Labs build failed. A clean rebase can still break the build when upstream moves code the patches depend on.\n\n%s\n" "$RUN_URL" > body.md
+          gh issue create -R "$REPO" --label labs-build --title "$title" --body-file body.md
