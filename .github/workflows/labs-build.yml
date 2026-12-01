@@ -203,7 +203,7 @@ jobs:
 
           ### Notes
           - Built without PGO and without Zen's API keys (Safe Browsing and geolocation services are unavailable).
-          - Verify the download with the \`.sha256\` file.
+          - Verify the download: \`sha256sum -c SHA256SUMS\` in the folder with the downloaded files.
           EOF
           sed -i 's/^          //' notes.md
           cat notes.md
