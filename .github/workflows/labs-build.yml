@@ -19,6 +19,10 @@ on:
         description: "Publish a GitHub release (otherwise only upload artifacts)"
         type: boolean
         default: true
+      platforms:
+        description: "Comma-separated: linux, windows, macos (or all)"
+        type: string
+        default: "linux"
   workflow_call:
     inputs:
       labs_number:
@@ -30,6 +34,9 @@ on:
       publish:
         type: boolean
         default: true
+      platforms:
+        type: string
+        default: "linux"
 
 concurrency:
   group: labs-build-${{ github.ref }}
@@ -39,8 +46,39 @@ permissions:
   contents: write
 
 jobs:
+  meta:
+    name: Version and platforms
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.m.outputs.base }}
+      tag: ${{ steps.m.outputs.tag }}
+      build_date: ${{ steps.m.outputs.build_date }}
+      linux: ${{ steps.m.outputs.linux }}
+      windows: ${{ steps.m.outputs.windows }}
+      macos: ${{ steps.m.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: m
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          base=$(cat .labs/base)
+          p=",$(echo "$PLATFORMS" | tr -d ' '),"
+          has() { if [[ "$p" == *",all,"* || "$p" == *",$1,"* ]]; then echo true; else echo false; fi; }
+          {
+            echo "base=$base"
+            echo "tag=${base}-labs.${{ inputs.labs_number }}"
+            echo "build_date=$(date -u +%Y%m%d%H%M%S)"
+            echo "linux=$(has linux)"
+            echo "windows=$(has windows)"
+            echo "macos=$(has macos)"
+          } >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   linux:
     name: Build Linux x86_64
+    needs: [meta]
+    if: ${{ needs.meta.outputs.linux == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 355
     env:
@@ -49,9 +87,6 @@ jobs:
       CARGO_INCREMENTAL: 0
       SURFER_COMPAT: x86_64
       SURFER_PLATFORM: linux
-    outputs:
-      base: ${{ steps.meta.outputs.base }}
-      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - name: Free disk space
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -69,13 +104,6 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 50
-
-      - name: Version metadata
-        id: meta
-        run: |
-          base=$(cat .labs/base)
-          echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "tag=${base}-labs.${{ inputs.labs_number }}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -171,10 +199,492 @@ jobs:
             zen-labs.linux-x86_64.tar.xz
             zen-labs.linux-x86_64.tar.xz.sha256
 
+
+  windows:
+    name: Build Windows x86_64 (cross-compiled on Linux)
+    needs: [meta]
+    if: ${{ needs.meta.outputs.windows == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+
+      - name: Add swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 8G /swapfile2 && sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -h; df -h /
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Expose actions cache variables
+        uses: actions/github-script@v7
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env['ACTIONS_CACHE_URL'])
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env['ACTIONS_RUNTIME_TOKEN'])
+
+      - name: Setup Git
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get install -y python3 python3-pip dos2unix yasm nasm build-essential libgtk2.0-dev libpython3-dev m4 uuid libasound2-dev libcurl4-openssl-dev libdbus-1-dev libdrm-dev libdbus-glib-1-dev libgtk-3-dev libpulse-dev libx11-xcb-dev libxt-dev xvfb lld llvm --fix-missing
+
+      - name: Apply Zen Labs overlay
+        run: node .labs/apply.mjs
+
+      - name: Surfer CI setup
+        run: npm run surfer -- ci --brand labs
+
+      - name: Download Firefox source
+        run: npm run download
+
+      - name: Restore win-cross toolchains
+        id: cache-win-cross
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/win-cross
+          key: win-cross-v1
+
+      - name: Setup Visual Studio and wine
+        if: steps.cache-win-cross.outputs.cache-hit != 'true'
+        run: |
+          set -x
+          mkdir -p ~/win-cross
+          cd engine/
+          sudo apt-get -o Acquire::Retries=3 install python3-launchpadlib
+          sudo add-apt-repository -y ppa:savoury1/backports
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y python3-pip autoconf autoconf2.13 automake bison build-essential cabextract curl cmake flex gawk gcc-multilib git gnupg jq libbz2-dev libexpat1-dev libffi-dev libncursesw5-dev libsqlite3-dev libssl-dev libtool libucl-dev libxml2-dev msitools ninja-build openssh-client p7zip-full pkg-config procps python3-requests python3-toml scons subversion tar unzip uuid uuid-dev wget zip zlib1g-dev aria2
+          aria2c "https://firefox-ci-tc.services.mozilla.com/api/index/v1/task/gecko.cache.level-3.toolchains.v3.linux64-wine.latest/artifacts/public/build/wine.tar.zst" -o wine.tar.zst
+          tar --zstd -xf wine.tar.zst -C ~/win-cross
+          rm wine.tar.zst
+          ./mach python --virtualenv build taskcluster/scripts/misc/get_vs.py build/vs/vs2026.yaml ~/win-cross/vs2026
+
+      - name: Save win-cross toolchains
+        if: steps.cache-win-cross.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/win-cross
+          key: win-cross-v1
+
+      - name: Import patches
+        env:
+          SURFER_COMPAT: x86_64
+        run: |
+          . "$HOME/.cargo/env"
+          npm run import -- --verbose
+
+      - name: Bootstrap
+        run: |
+          set -x
+          chmod -R +x "$HOME/win-cross/vs2026" || true
+          export SURFER_PLATFORM="win32"
+          npm run bootstrap
+          cd engine/
+          ls ~/.mozbuild/clang/lib/clang/
+          libdirs=(~/.mozbuild/clang/lib/clang/*/lib/windows)
+          echo "export LIB=\"$(cd "${libdirs[0]}" && pwd)\"" >> ../configs/common/mozconfig
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get install -y dos2unix
+
+      - name: Setup Rust and the windows crate
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+          source "$HOME/.cargo/env"
+          rustup target add x86_64-pc-windows-msvc
+          WINDOWS_RS_VERSION=$(cat build/windows/.windows-rs-version)
+          curl -fsSL "https://static.crates.io/crates/cargo-download/cargo-download-0.1.2.crate" | tar xz -C /tmp
+          (cd /tmp/cargo-download-0.1.2 && cargo generate-lockfile && cargo update tinyvec --precise 1.12.0)
+          RUSTFLAGS="--cap-lints=allow" cargo install --path /tmp/cargo-download-0.1.2 --locked
+          cd engine/
+          cargo download -x "windows=$WINDOWS_RS_VERSION"
+          echo "" >> ../configs/common/mozconfig
+          echo "export MOZ_WINDOWS_RS_DIR=$(pwd)/windows-$WINDOWS_RS_VERSION" >> ../configs/common/mozconfig
+
+      - name: Language packs
+        run: sh scripts/download-language-packs.sh
+
+      - name: Build
+        env:
+          SURFER_COMPAT: x86_64
+          SURFER_PLATFORM: win32
+          ZEN_CROSS_COMPILING: "1"
+          ZEN_GA_DISABLE_PGO: "1"
+          ZEN_DISABLE_LTO: ${{ !inputs.lto && '1' || '' }}
+        run: |
+          . "$HOME/.cargo/env"
+          dos2unix configs/windows/mozconfig
+          bash .github/workflows/src/release-build.sh
+
+      - name: Package
+        env:
+          SURFER_COMPAT: x86_64
+          SURFER_PLATFORM: win32
+          ZEN_CROSS_COMPILING: "1"
+          ZEN_RELEASE: "1"
+          ZEN_GA_DISABLE_PGO: "1"
+        run: |
+          # The .mar step (needs the "mar" tool, not built without the updater) runs after the files are copied.
+          npm run package || echo "::warning::surfer package failed after copying artifacts (expected: no mar tool without the updater)"
+          ls -la dist
+          shopt -s nullglob
+          zips=(dist/zen-labs-*.win64.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "::error::expected exactly one win64 zip in dist/"; exit 1; }
+          [ -f dist/zen-labs.installer.exe ] || { echo "::error::dist/zen-labs.installer.exe was not produced"; exit 1; }
+          mkdir -p out
+          mv "${zips[0]}" out/zen-labs.windows-x86_64.zip
+          mv dist/zen-labs.installer.exe out/zen-labs.installer.exe
+          ls -la out
+
+      - name: Disk and cache stats
+        if: always()
+        run: |
+          df -h /
+          sccache --show-stats || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raw-windows-x86_64
+          retention-days: 3
+          path: out/
+
+  windows-verify:
+    name: Verify Windows installer
+    needs: [meta, windows]
+    if: ${{ needs.windows.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: raw-windows-x86_64
+          path: raw
+
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $installer = (Resolve-Path raw/zen-labs.installer.exe).Path
+          $p = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          "installer exit code: $($p.ExitCode)"
+          $candidates = @("$env:ProgramFiles\Zen Labs", "${env:ProgramFiles(x86)}\Zen Labs", "$env:LOCALAPPDATA\Programs\Zen Labs")
+          $dir = $candidates | Where-Object { Test-Path "$_\zen-labs.exe" } | Select-Object -First 1
+          if (-not $dir) {
+            Get-ChildItem $env:ProgramFiles -Directory | Where-Object Name -match 'Zen|Labs|Mozilla' | ForEach-Object FullName
+            throw "zen-labs.exe was not installed in any expected location"
+          }
+          "install dir: $dir"
+          "ZEN_LABS_DIR=$dir" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+          $uninstall = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -match 'Zen' } | Select-Object DisplayName, DisplayVersion
+          $uninstall | Format-Table | Out-String | Write-Host
+          if (-not ($uninstall | Where-Object { $_.DisplayName -match 'Zen Labs' })) { throw "no 'Zen Labs' uninstall entry (found: $($uninstall.DisplayName -join ', '))" }
+
+      - name: Launch headless and take a screenshot
+        shell: pwsh
+        run: |
+          $shot = Join-Path $env:RUNNER_TEMP 'shot.png'
+          $p = Start-Process "$env:ZEN_LABS_DIR\zen-labs.exe" -ArgumentList '--headless', '--screenshot', $shot, 'https://example.com' -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'zen-labs.exe did not finish in 3 minutes' }
+          if (-not (Test-Path $shot)) { throw 'no screenshot was produced' }
+          "screenshot: $((Get-Item $shot).Length) bytes"
+          $root = Join-Path $env:APPDATA 'zen-labs'
+          "profile root $root exists: $(Test-Path $root)"
+          if (-not (Test-Path $root)) { Get-ChildItem $env:APPDATA -Directory | Where-Object Name -match 'zen|mozilla' | ForEach-Object FullName; throw "expected profile folder $root" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zen-labs.windows-x86_64
+          retention-days: 7
+          path: raw/
+
+  macos:
+    name: Build macOS ${{ matrix.arch }} (cross-compiled on Linux)
+    needs: [meta]
+    if: ${{ needs.meta.outputs.macos == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+
+      - name: Add swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 8G /swapfile2 && sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -h; df -h /
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Expose actions cache variables
+        uses: actions/github-script@v7
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env['ACTIONS_CACHE_URL'])
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env['ACTIONS_RUNTIME_TOKEN'])
+
+      - name: Setup Git
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          sudo apt-get update
+          sudo apt-get install -y python3 python3-pip zstd yasm nasm build-essential libgtk2.0-dev libpython3-dev m4 uuid libasound2-dev libcurl4-openssl-dev libdbus-1-dev libdrm-dev libdbus-glib-1-dev libgtk-3-dev libpulse-dev libx11-xcb-dev libxt-dev xvfb --fix-missing
+
+      - name: Apply Zen Labs overlay
+        run: node .labs/apply.mjs
+
+      - name: Surfer CI setup
+        run: npm run surfer -- ci --brand labs
+
+      - name: Download Firefox source
+        run: npm run download
+
+      - name: Restore mac-cross toolchains
+        id: cache-mac-cross
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/mac-cross
+          key: mac-cross-v1
+
+      - name: Fetch cctools, dmg and hfsplus
+        if: steps.cache-mac-cross.outputs.cache-hit != 'true'
+        run: |
+          set -ex
+          mkdir -p ~/mac-cross
+          cd engine/
+          ./mach artifact toolchain --from-build linux64-cctools-port linux64-libdmg linux64-hfsplus
+          mv cctools dmg hfsplus ~/mac-cross/
+
+      - name: Save mac-cross toolchains
+        if: steps.cache-mac-cross.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/mac-cross
+          key: mac-cross-v1
+
+      - name: Check cross tools
+        run: |
+          ls -la ~/mac-cross/cctools/bin/x86_64-apple-darwin-ld ~/mac-cross/cctools/bin/aarch64-apple-darwin-ld ~/mac-cross/dmg/dmg ~/mac-cross/hfsplus/newfs_hfs
+
+      - name: Setup Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+          source "$HOME/.cargo/env"
+          rustup target add ${{ matrix.arch }}-apple-darwin
+
+      - name: Import patches
+        env:
+          SURFER_COMPAT: ${{ matrix.arch }}
+          SURFER_PLATFORM: darwin
+        run: |
+          . "$HOME/.cargo/env"
+          npm run import -- --verbose
+
+      - name: Bootstrap
+        run: |
+          export SURFER_PLATFORM="darwin"
+          npm run bootstrap
+
+      - name: Language packs
+        run: sh scripts/download-language-packs.sh
+
+      - name: Build
+        env:
+          SURFER_COMPAT: ${{ matrix.arch }}
+          SURFER_PLATFORM: darwin
+          ZEN_CROSS_COMPILING: "1"
+          ZEN_GA_DISABLE_PGO: "1"
+          ZEN_DISABLE_LTO: ${{ !inputs.lto && '1' || '' }}
+          MOZ_BUILD_DATE: ${{ needs.meta.outputs.build_date }}
+        run: |
+          . "$HOME/.cargo/env"
+          bash .github/workflows/src/release-build.sh
+
+      - name: Package
+        env:
+          SURFER_COMPAT: ${{ matrix.arch }}
+          SURFER_PLATFORM: darwin
+          ZEN_CROSS_COMPILING: "1"
+          ZEN_RELEASE: "1"
+          ZEN_GA_DISABLE_PGO: "1"
+          MOZ_BUILD_DATE: ${{ needs.meta.outputs.build_date }}
+        run: |
+          npm run package || echo "::warning::surfer package failed after copying artifacts (expected: no mar tool without the updater)"
+          ls -la dist
+          shopt -s nullglob
+          dmgs=(dist/*.dmg)
+          [ "${#dmgs[@]}" -eq 1 ] || { echo "::error::expected exactly one .dmg in dist/"; exit 1; }
+          mkdir -p out
+          mv "${dmgs[0]}" "out/zen-${{ matrix.arch }}-apple-darwin-dist.dmg"
+          ls -la out
+
+      - name: Disk and cache stats
+        if: always()
+        run: |
+          df -h /
+          sccache --show-stats || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raw-macos-${{ matrix.arch }}
+          retention-days: 3
+          path: out/
+
+  macos-universal:
+    name: Unify and verify macOS (universal)
+    needs: [meta, macos]
+    if: ${{ needs.macos.result == 'success' }}
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+
+      - name: Setup Git
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply Zen Labs overlay and download Firefox source
+        run: |
+          node .labs/apply.mjs
+          npm run surfer -- ci --brand labs
+          npm run download
+
+      - name: Bootstrap mach
+        run: |
+          cd engine
+          ./mach --no-interactive bootstrap --application-choice browser --no-system-changes || true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: raw-macos-*
+          merge-multiple: true
+          path: dmgs
+
+      - name: Unpack both architectures
+        run: |
+          set -ex
+          ls -la dmgs
+          cd engine
+          mkdir -p obj-x86_64-apple-darwin/dist obj-aarch64-apple-darwin/dist
+          ./mach python -m mozbuild.action.unpack_dmg ../dmgs/zen-x86_64-apple-darwin-dist.dmg ./obj-x86_64-apple-darwin/dist
+          ./mach python -m mozbuild.action.unpack_dmg ../dmgs/zen-aarch64-apple-darwin-dist.dmg ./obj-aarch64-apple-darwin/dist
+          ls -la obj-x86_64-apple-darwin/dist obj-aarch64-apple-darwin/dist
+
+      - name: Unify architectures
+        run: |
+          set -ex
+          cd engine
+          apps=(obj-x86_64-apple-darwin/dist/*.app)
+          app=$(basename "${apps[0]}")
+          echo "APP_BUNDLE=$app" >> "$GITHUB_ENV"
+          ./mach python ./toolkit/mozapps/installer/unify.py "./obj-x86_64-apple-darwin/dist/$app" "./obj-aarch64-apple-darwin/dist/$app"
+
+      - name: Ad-hoc sign
+        run: |
+          set -ex
+          cd engine/obj-x86_64-apple-darwin/dist
+          # No Apple Developer ID: an ad-hoc signature is the minimum for arm64 binaries to run at all.
+          codesign --force --deep --sign - "$APP_BUNDLE"
+          codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+          codesign -dv "$APP_BUNDLE" 2>&1 | grep -E "Signature|Identifier"
+
+      - name: Check architectures
+        run: |
+          set -ex
+          cd "engine/obj-x86_64-apple-darwin/dist/$APP_BUNDLE/Contents"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' Info.plist)
+          echo "main executable: $exe"
+          for f in "MacOS/$exe" MacOS/XUL; do
+            archs=$(lipo -archs "$f")
+            echo "$f: $archs"
+            [[ "$archs" == *x86_64* && "$archs" == *arm64* ]] || { echo "::error::$f is not universal"; exit 1; }
+          done
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleName' Info.plist
+
+      - name: Launch headless and take a screenshot
+        run: |
+          set -ex
+          cd "engine/obj-x86_64-apple-darwin/dist/$APP_BUNDLE/Contents"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' Info.plist)
+          mkdir -p "$RUNNER_TEMP/p"
+          timeout 180 "./MacOS/$exe" --headless -no-remote -profile "$RUNNER_TEMP/p" --screenshot "$RUNNER_TEMP/shot.png" https://example.com || true
+          ls -la "$RUNNER_TEMP/shot.png"
+          test -s "$RUNNER_TEMP/shot.png"
+
+      - name: Create the DMG
+        run: |
+          set -ex
+          mkdir stage
+          cp -R "engine/obj-x86_64-apple-darwin/dist/$APP_BUNDLE" stage/
+          ln -s /Applications stage/Applications
+          hdiutil create -volname "Zen Labs" -srcfolder stage -ov -format UDZO zen-labs.macos-universal.dmg
+          ls -la zen-labs.macos-universal.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zen-labs.macos-universal
+          retention-days: 7
+          path: zen-labs.macos-universal.dmg
+
   release:
     name: Publish release
-    needs: [linux]
-    if: ${{ inputs.publish }}
+    needs: [meta, linux, windows-verify, macos-universal]
+    if: ${{ always() && !cancelled() && inputs.publish && (needs.linux.result == 'success' || needs.windows-verify.result == 'success' || needs.macos-universal.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -185,41 +695,56 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: zen-labs.*
           path: assets
           merge-multiple: true
 
       - name: Release notes
         env:
-          BASE: ${{ needs.linux.outputs.base }}
+          BASE: ${{ needs.meta.outputs.base }}
         run: |
           git fetch --depth=50 https://github.com/zen-browser/desktop "refs/tags/$BASE:refs/tags/upstream-$BASE" || true
           features=$(git log --no-merges --format='- %s' "upstream-$BASE..HEAD" 2>/dev/null | grep -v '^- labs:' || true)
           cat > notes.md <<EOF
           **Unofficial build** of [Zen Browser](https://github.com/zen-browser/desktop) $BASE with extra features, not affiliated with the Zen team.
-          It installs next to the official Zen: binary \`zen-labs\`, its own profile folder (\`~/.config/zen-labs\`), green icon, and no built-in updater.
+          It installs next to the official Zen: binary \`zen-labs\`, its own profile folder (\`zen-labs\`), green icon, and no built-in updater.
 
           ### Extra features
           ${features:-- (none)}
 
           ### Notes
           - Built without PGO and without Zen's API keys (Safe Browsing and geolocation services are unavailable).
-          - Verify the download: \`sha256sum -c SHA256SUMS\` in the folder with the downloaded files.
+          - Verify the downloads: \`sha256sum -c --ignore-missing SHA256SUMS\` in the folder with the files.
+          - Windows (\`zen-labs.installer.exe\`) and macOS (\`zen-labs.macos-universal.dmg\`) builds are **not code-signed**:
+            Windows SmartScreen shows "More info > Run anyway"; on macOS use right-click > Open, or
+            \`xattr -dr com.apple.quarantine "/Applications/Zen Labs.app"\`.
           EOF
           sed -i 's/^          //' notes.md
-          cat notes.md
 
-      - name: Create release
+      - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.linux.outputs.tag }}
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
-          (cd assets && sha256sum -- *.tar.xz > SHA256SUMS)
-          gh release create "$TAG" assets/*.tar.xz assets/SHA256SUMS \
-            --target "$GITHUB_SHA" --title "Zen Labs $TAG" --notes-file notes.md
+          files=$(find assets -type f ! -name '*.sha256')
+          echo "$files"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # shellcheck disable=SC2086
+            gh release upload "$TAG" $files --clobber
+          else
+            # shellcheck disable=SC2086
+            gh release create "$TAG" $files --target "$GITHUB_SHA" --title "Zen Labs $TAG" --notes-file notes.md
+          fi
+          # SHA256SUMS always covers every asset attached to the release, not just this run's.
+          mkdir all
+          gh release download "$TAG" -D all --pattern '*' --clobber
+          rm -f all/SHA256SUMS
+          (cd all && sha256sum -- * > SHA256SUMS)
+          gh release upload "$TAG" all/SHA256SUMS --clobber
 
   notify-failure:
     name: Report failure
-    needs: [linux, release]
+    needs: [meta, linux, windows, windows-verify, macos, macos-universal, release]
     if: ${{ failure() }}
     runs-on: ubuntu-latest
     permissions:

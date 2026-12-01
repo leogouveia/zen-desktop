@@ -7,3 +7,10 @@ export MOZ_SOURCE_REPO=https://github.com/leogouveia/zen-desktop
 
 # Updates come from the fork's GitHub releases / Nix, never from the official Zen updater.
 ac_add_options --disable-updater
+
+# The Windows/macOS cross builds enable ThinLTO unconditionally in their own mozconfig; honor ZEN_DISABLE_LTO there too
+# (free runners have 16 GB of RAM). Linux already handles this in configs/common/mozconfig.
+if test "$ZEN_DISABLE_LTO" && test "$ZEN_CROSS_COMPILING"; then
+  export MOZ_LTO=
+  ac_add_options --disable-lto
+fi
