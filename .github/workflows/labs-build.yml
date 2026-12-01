@@ -577,7 +577,7 @@ jobs:
     name: Unify and verify macOS (universal)
     needs: [meta, macos]
     if: ${{ needs.macos.result == 'success' }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
