@@ -1,0 +1,136 @@
+# Zen Labs: follows upstream Zen releases (fork-only workflow).
+# Daily: if zen-browser/desktop has a newer release, rebase feat/search-engines-sync and labs
+# onto it (.labs/sync-upstream.sh), then dispatch Labs Build. Needs the LABS_PAT secret
+# (fine-grained token: Contents, Workflows, Issues, Actions = read/write on this repo only),
+# because GITHUB_TOKEN cannot push commits that touch .github/workflows.
+name: Labs Sync Upstream
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: "Upstream tag to move to (default: latest upstream release)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Push to scratch branches (labs-sync-test*) only; also allows older tags"
+        type: boolean
+        default: false
+      labs_number:
+        description: "Skip syncing: just rebuild the current base as <base>-labs.<n>"
+        required: false
+        default: ""
+
+concurrency:
+  group: labs-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.LABS_PAT }}
+    steps:
+      - name: Check LABS_PAT
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The LABS_PAT secret is not set. Create the token as in LABS-PASSOS-MANUAIS.md (step 3) and add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          if ! curl -sf -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY" | jq -e '.permissions.push == true' >/dev/null; then
+            echo "::error::LABS_PAT is invalid, expired, or cannot push to $GITHUB_REPOSITORY. Generate a new token (LABS-PASSOS-MANUAIS.md, step 3) and update the secret."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: labs
+          fetch-depth: 0
+          token: ${{ secrets.LABS_PAT }}
+
+      - name: Git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Rebuild only
+        if: ${{ inputs.labs_number != '' }}
+        run: |
+          gh workflow run labs-build.yml --ref labs -f labs_number="${{ inputs.labs_number }}"
+          echo "Dispatched Labs Build ($(cat .labs/base)-labs.${{ inputs.labs_number }})" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sync with upstream
+        id: sync
+        if: ${{ inputs.labs_number == '' }}
+        env:
+          TARGET_TAG: ${{ inputs.target_tag }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: bash .labs/sync-upstream.sh
+
+      - name: Summary
+        if: ${{ inputs.labs_number == '' }}
+        run: |
+          {
+            echo "### Labs sync"
+            echo "- result: **${{ steps.sync.outputs.result }}**"
+            echo "- base: ${{ steps.sync.outputs.base }} -> target: ${{ steps.sync.outputs.target }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report rebase conflict
+        if: ${{ steps.sync.outputs.result == 'conflict' }}
+        env:
+          TARGET: ${{ steps.sync.outputs.target }}
+          STAGE: ${{ steps.sync.outputs.stage }}
+          FILES: ${{ steps.sync.outputs.conflicts }}
+        run: |
+          title="Labs: rebase onto Zen $TARGET has conflicts"
+          gh label create labs-sync --color d73a4a --description "Zen Labs upstream sync" 2>/dev/null || true
+          if gh issue list --label labs-sync --state open --search "\"$title\" in:title" --json number --jq 'length' | grep -qv '^0$'; then
+            echo "An open issue for this tag already exists; not creating another."
+            exit 0
+          fi
+          list=$(echo "$FILES" | tr "," "\n" | sed "s/^/- /")
+          base=$(cat .labs/base)
+          cat > body.md <<BODY
+          The automatic rebase of the **$STAGE** onto Zen $TARGET stopped on conflicts in:
+
+          $list
+
+          Resolve it locally, then push with \`--force-with-lease\` and run **Labs Sync Upstream** again
+          (or dispatch **Labs Build**):
+
+          git fetch fork upstream
+          git rebase --onto upstream-$TARGET upstream-$base <branch>
+
+          Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          BODY
+          gh issue create --label labs-sync --title "$title" --body-file body.md
+          echo "::warning::Rebase conflict; issue opened."
+
+      - name: Keep only Labs workflows active
+        if: ${{ steps.sync.outputs.result == 'synced' && !inputs.dry_run }}
+        run: |
+          # A rebase can bring in new upstream workflows, which start out active.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.state=="active") | select(.path | test("/labs-") | not) | "\(.id) \(.path)"' |
+          while read -r id path; do
+            echo "disabling $path"; gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/disable" >/dev/null
+          done
+
+      - name: Mirror upstream dev
+        if: ${{ steps.sync.outputs.result == 'synced' && !inputs.dry_run }}
+        continue-on-error: true
+        run: gh repo sync "$GITHUB_REPOSITORY" -b dev
+
+      - name: Dispatch Labs Build
+        if: ${{ steps.sync.outputs.result == 'synced' && !inputs.dry_run }}
+        run: |
+          gh workflow run labs-build.yml --ref labs -f labs_number=1
+          echo "- dispatched Labs Build for ${{ steps.sync.outputs.target }}-labs.1" >> "$GITHUB_STEP_SUMMARY"
