@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ secrets.LABS_PAT }}
-      # Repository variable LABS_PLATFORMS (e.g. "all") selects what a sync-triggered build produces; default linux.
+      # Repository variable LABS_PLATFORMS (e.g. "all") selects what a sync-triggered build produces; default all.
       LABS_PLATFORMS: ${{ vars.LABS_PLATFORMS }}
     steps:
       - name: Check LABS_PAT
@@ -65,7 +65,7 @@ jobs:
       - name: Rebuild only
         if: ${{ inputs.labs_number != '' }}
         run: |
-          gh workflow run labs-build.yml --ref labs -f labs_number="${{ inputs.labs_number }}" -f platforms="${LABS_PLATFORMS:-linux}"
+          gh workflow run labs-build.yml --ref labs -f labs_number="${{ inputs.labs_number }}" -f platforms="${LABS_PLATFORMS:-all}"
           echo "Dispatched Labs Build ($(cat .labs/base)-labs.${{ inputs.labs_number }})" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Sync with upstream
@@ -134,5 +134,5 @@ jobs:
       - name: Dispatch Labs Build
         if: ${{ steps.sync.outputs.result == 'synced' && !inputs.dry_run }}
         run: |
-          gh workflow run labs-build.yml --ref labs -f labs_number=1 -f platforms="${LABS_PLATFORMS:-linux}"
+          gh workflow run labs-build.yml --ref labs -f labs_number=1 -f platforms="${LABS_PLATFORMS:-all}"
           echo "- dispatched Labs Build for ${{ steps.sync.outputs.target }}-labs.1" >> "$GITHUB_STEP_SUMMARY"
