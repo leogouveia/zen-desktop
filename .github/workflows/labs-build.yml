@@ -22,7 +22,7 @@ on:
       platforms:
         description: "Comma-separated: linux, windows, macos (or all)"
         type: string
-        default: "linux"
+        default: "all"
   workflow_call:
     inputs:
       labs_number:
@@ -36,7 +36,7 @@ on:
         default: true
       platforms:
         type: string
-        default: "linux"
+        default: "all"
 
 concurrency:
   group: labs-build-${{ github.ref }}-${{ inputs.platforms }}
