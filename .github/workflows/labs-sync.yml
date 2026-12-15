@@ -89,6 +89,7 @@ jobs:
         if: ${{ steps.sync.outputs.result == 'conflict' }}
         env:
           TARGET: ${{ steps.sync.outputs.target }}
+          BASE: ${{ steps.sync.outputs.base }}
           STAGE: ${{ steps.sync.outputs.stage }}
           FILES: ${{ steps.sync.outputs.conflicts }}
         run: |
@@ -99,7 +100,9 @@ jobs:
             exit 0
           fi
           list=$(echo "$FILES" | tr "," "\n" | sed "s/^/- /")
-          base=$(cat .labs/base)
+          # The base comes from the sync step: after a conflict on the feature branch the checkout
+          # is the feature branch, which has no .labs/base.
+          base=$BASE
           cat > body.md <<BODY
           The automatic rebase of the **$STAGE** onto Zen $TARGET stopped on conflicts in:
 
