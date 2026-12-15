@@ -49,6 +49,7 @@ old_labs=$(git rev-parse origin/labs)
 conflict() {  # conflict <stage>
   local files; files=$(git diff --name-only --diff-filter=U | paste -sd, -)
   git rebase --abort || true
+  git checkout -q sync-labs  # back to the labs checkout, which has .labs/base
   log "conflict while rebasing the $1 onto $target: $files"
   emit result conflict; emit stage "$1"; emit conflicts "$files"; exit 0
 }
